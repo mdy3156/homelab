@@ -79,7 +79,6 @@ docker compose -f compose/ml-platform/compose.yml exec -T postgres sh -c \
 7. `./scripts/start.sh`、`./scripts/healthcheck.sh`、`./scripts/smoke-test.sh --verify <保存済みRUN_ID>` を実行し、元run・artifact・S3 probe・Kuma設定の復元を確認。
 
 config archiveだけでは派生Docker image自体は保存しません。公式registry/PyPIから固定digest/hashで再buildします。
-将来オフライン復旧が必要なら `docker save` と依存wheel保管を追加してください。
 checksumとdumpの読み取り成功だけで完全な復元を証明したことにはなりません。独立した場所で復元演習を行ってください。
 
 ## 再起動検証
@@ -103,26 +102,6 @@ daemon再起動は `sudo systemctl restart docker`、VM再起動は `sudo reboot
 Kumaの起動と既存dataも確認します。
 実施状況は [validation.md](validation.md) に記録し、daemon再起動・container再作成・VM再起動を区別します。
 
-## DockerのLAN公開が起動時に失われた場合
-
-`journalctl -u docker` に `failed to bind host port 192.168.0.8:...: cannot assign requested address` がある場合、起動時に指定IPv4が存在しなかった可能性があります。
-初回のVM再起動ではDHCPが192.168.0.2を割り当て、Dockerの公開port復元が失敗しました。その後、コンテナはrunningでも実network attachmentと公開portが欠けていました。
-`healthcheck.sh` はHTTPだけでなく、NetworkSettingsの実portとnetwork attachmentを確認して検出します。
-
-まず `ip -4 addr` で192.168.0.8の存在を確認し、管理者が `sudo bash scripts/install-boot-readiness.sh` を実行します。
-Netplan・ルーター等はこのスクリプトから変更しません。指定IPv4がない場合はその理由を別途調べます。
-既にnetwork attachmentが欠けている場合は、保存済みデータを維持したまま対象コンテナを再作成します。
-
-```bash
-docker compose -f compose/ml-platform/compose.yml up -d --no-deps --force-recreate --wait seaweedfs mlflow
-docker compose -f compose/monitoring/compose.yml up -d --force-recreate --wait
-./scripts/healthcheck.sh
-./scripts/smoke-test.sh --verify <保存済みRUN_ID>
-```
-
-再作成による復旧を確認した後、daemon・VMを実際に再起動し、自動復旧も検証します。
-手動で復旧した結果だけではVMの自動復旧成功とは記録しません。
-
 ## 更新とsecret変更
 
 更新前に独立したバックアップを確保し、release notesと互換性を確認します。
@@ -143,34 +122,3 @@ PostgreSQL major更新、MLflow/Kuma migrationのrollbackはbackupからの復�
 PostgreSQLの既存ロールpasswordはSQLで変更し、接続側の `.env` を合わせてMLflowを再作成します。
 SeaweedFSは既存の永続化credentialへの反映方法を該当版の公式手順で確認し、旧credentialが拒否されることまで検証します。
 secretをコマンドライン・shell history・Git・公開ログに出さない方法で実施してください。
-
-## MLflowのStart Demo
-
-初期検証の後、Start Demoでscorerのtelemetry/import待機と内部SDKのproxy artifact解決エラーが見つかり、修正しました。
-現在はtelemetryを無効化し、評価workerを2に制限し、内部SDK用artifact adapterをimageに含めています。
-通常のHTTP tracking clientは既存のartifact proxyを使います。
-`MLflow Demo` experimentにはデモtrace、評価、prompt等のサンプルを保存しています。
-Start Demoを再度押すと既存データを返し、重複生成を避けます。
-MLflowを更新する際はimage build内の回帰テストに加え、デモAPIの完了と通常のrun/artifactの操作も確認します。
-以前の画面が待機表示のままなら、修正版の起動後にブラウザーを再読み込みしてください。
-
-## 症状から調べる
-
-| 症状 | 確認・対応 |
-| --- | --- |
-| `docker: command not found` | 管理者権限で `provision-host.sh` を実行 |
-| Docker socket permission denied | SSH再接続、`id` のdockerグループを確認、または `sg docker -c 'docker ps'` |
-| bind mountのpermission denied | UID・permissionを確認。PostgreSQLは999、他のデータは1000。既存データを一律chmod/chownしない |
-| `Cannot assign requested address` | `ip -4 addr` で192.168.0.8を確認。DockerのIPv4待機drop-inを `systemctl cat docker` で確認。失敗後に実networkが消えた場合はoperationsの復旧手順を使用 |
-| MLflow起動待ち | PostgreSQL・SeaweedFS healthとログを確認。起動時はSQL認証とS3 bucketを待機 |
-| MLflow Host/CORS拒否 | 指定のURLを利用。別のLAN hostnameを使う場合はallowed-hosts/originsへ限定的に追加 |
-| S3の403 | 未署名リクエストの403は正常。 `.env` のcredentialで署名し、endpointとpath-styleを確認 |
-| restart後に戻らない | Dockerがenabledか、直前に `stop/down` していないか確認 |
-| 容量不足・OOM | `df -h`、`free -h`、`docker stats --no-stream`、`docker inspect --format '{{.State.OOMKilled}}' <container>` を確認 |
-
-## 今後の追加
-
-FastAPIやBotは独立したComposeプロジェクトとして追加できます。
-DB/S3が必要な場合は専用DB・ユーザー・bucket・限定credentialを設計し、MLflowの管理用credentialを共有しないようにします。
-Prometheus/Grafanaは必要になった時点で監視要件とメモリを評価して追加します。
-このrepoへゲームサーバー、Home Assistant、Cloudflare Tunnelは追加しません。

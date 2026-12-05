@@ -35,7 +35,7 @@
 
 ## 運用資料
 
-- [運用手順](docs/operations.md) — バックアップと復元、更新、再起動、障害時の確認
+- [運用手順](docs/operations.md) — バックアップと復元、更新、再起動の検証
 - [スクリプト一覧](scripts/README.md) — 各コマンドの用途と必要な権限
 - [構成と採用バージョン](docs/architecture.md)・[ネットワーク構成](docs/networking.md)
 - [検証記録](docs/validation.md) — VM 再起動後のデータ照合、過去の障害と対策
