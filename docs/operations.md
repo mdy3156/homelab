@@ -23,7 +23,14 @@ cd /home/mdy/homelab
 
 ### 1. 作業用のリポジトリで変更する
 
-リポジトリのルートで `git switch main`、`git pull --ff-only origin main` を実行します。既存サービスの変更はそのサービスの Compose 設定にまとめます。独立したサービスを追加するときは `compose/<サービス名>/compose.yml` を作り、次の箇所も更新します。
+作業を始める前に、リポジトリのルートで `main` を最新にします。
+
+```bash
+git switch main
+git pull --ff-only origin main
+```
+
+既存サービスの設定は、そのサービスの Compose ディレクトリで編集します。独立したサービスを追加するときは `compose/<サービス名>/compose.yml` を作り、次のファイルにも変更を反映します。
 
 | 対象 | 変更内容 |
 | --- | --- |
@@ -61,95 +68,57 @@ git switch main && ./scripts/backup.sh && git pull --ff-only origin main
 
 `start.sh` は登録済みの Compose プロジェクトを起動し、稼働確認まで実行します。追加したサービスは README の接続先から開いて動作を確認します。MLflow の保存処理を変更したときは `./scripts/smoke-test.sh` で run と artifact の読み書きも確認します。
 
-## 日常確認
+## 日常の確認
 
-```bash
-cd /home/mdy/homelab
-docker version
-docker compose version
-docker ps
-./scripts/healthcheck.sh
-docker stats --no-stream
-df -h / /srv/homelab
-free -h
-```
+`./scripts/healthcheck.sh` で各サービスの稼働状態と公開ポートを確認します。CPU とメモリの使用量は `docker stats --no-stream`、ディスクの空き容量は `df -h / /srv/homelab` で確認できます。
 
-各スタックのREADMEに起動・停止・ログ手順を記載しています。
-全コンテナのhealthと実際の公開portを確認し、Kuma UIでMLflow HTTPとS3 HTTPを監視します。
-Kumaは初回UIで管理者アカウントを作成してください。初回のセットアップ画面はLANから利用可能です。
-署名付きS3・SQLを含む稼働確認はMLflowコンテナのhealthcheckが行います。
-
-両方を一時停止するには、各 Compose プロジェクトで `docker compose stop` を実行します。明示的に停止したコンテナは VM を再起動しても停止したままです。`./scripts/start.sh` で再開してください。
+個別の停止やログの表示には各サービスの Compose ディレクトリを使います。手動で停止したサービスは VM を再起動しても停止したままです。`./scripts/start.sh` で再開します。[MLflow の操作](../compose/ml-platform/README.md)・[Uptime Kuma の操作](../compose/monitoring/README.md)
 
 ## バックアップ
 
-`./scripts/backup.sh` はアプリを短時間停止します。SeaweedFSへ直接アクセスするクライアントもこの間利用できません。
-PostgreSQLは起動を保ち、MLflowを停止してmetadataへの書き込みを止め、custom-format dumpを作成します。
-SeaweedFSは全 `/data`、Kumaは全 `/app/data` を停止状態でコピーします。
-これによりblobだけのコピーや稼働中SQLiteの不整合を避けます。
-設定アーカイブには `.env` を含みます。dumpも機密データを含み得ます。
+`./scripts/backup.sh` は MLflow、SeaweedFS、Uptime Kuma を一時停止します。書き込みが止まった状態で PostgreSQL のダンプ、SeaweedFS と Kuma のデータ、設定一式を保存してからサービスを再開します。
 
-**同一SSD内のコピーは本当のバックアップではありません。** 初期先は `/srv/homelab/backups` ですが、独立ストレージを用意したら `BACKUP_DIR` を変更します。
-mount設定や自動スケジュールは未実施です。バックアップ元・先の空き容量と同一物理ディスクでないことを確認してください。
-`COMPLETE` と `SHA256SUMS` を確認し、暗号化してVM外へコピーします。容量不足を避けるため保管数を運用者が管理します。
+初期保存先の `/srv/homelab/backups` は実データと同じ SSD 上にあります。別のディスクに保存するには、先にマウント先と空き容量を確認し、保存先を指定します。
 
 ```bash
 BACKUP_DIR=/mnt/backup/homelab ./scripts/backup.sh
-cd /mnt/backup/homelab/<snapshot>
-test -f COMPLETE
-sha256sum -c SHA256SUMS
 ```
 
-## 復元（既存データへの上書き前に退避が必要）
+出力されたディレクトリで `test -f COMPLETE && sha256sum -c SHA256SUMS` を実行します。設定のアーカイブには認証情報を含む `.env` が入ります。所有者だけが読める権限を保ち、VM の外へコピーするときは暗号化します。定期実行と古い世代の削除は手動で管理します。
 
-復元先VMで同じ設定・imageを用意し、Dockerを導入します。
-以下は手順の説明です。稼働中の実データに自動実行するスクリプトは作成していません。
+## バックアップから復元する
 
-1. 保存済みsnapshotのchecksumを確認。安全な作業場所でconfig archiveを展開し、`.env` を0600で復元。
-2. 両スタックを停止。現在の `/srv/homelab/.../data` を別名へ退避し、復元用の空ディレクトリを正しいowner/permissionで作成。既存データへtarを重ねない。
-3. 管理者権限で `seaweedfs.tar.gz` をSeaweedFS dataへ、`uptime-kuma.tar.gz` をKuma dataへ展開。 `docker cp` のtarは親が `.` なので、archive内容を `tar -tzf` で確認してから指定先へ展開。
-4. SeaweedFS/KumaデータはUID1000にし、owner-only権限を維持。PostgreSQLは空の `data/18/docker` をUID999で用意。
-5. PostgreSQLだけを `docker compose -f compose/ml-platform/compose.yml up -d postgres` で起動し、healthyを待つ。元と同じPOSTGRES_USER/DBで初期化する。
-6. 次のコマンドでdumpを復元。 `--no-owner --no-acl` のdumpなので、ロール再作成は `.env` の初期ユーザーで行う。
+復元先の VM に同じ設定とバージョンの Docker イメージを用意します。MLflow のイメージは保存した設定から再ビルドします。
+
+1. バックアップのチェックサムを確認し、設定のアーカイブを展開します。`.env` の権限は 0600 にします。
+2. 両方の Compose プロジェクトを停止します。既存のデータディレクトリを別名で退避してから、元の場所に空のディレクトリを作ります。
+3. `tar -tzf` でアーカイブの中身を確認します。管理者権限で `seaweedfs.tar.gz` を `/srv/homelab/seaweedfs/data` に、`uptime-kuma.tar.gz` を `/srv/homelab/uptime-kuma/data` に展開します。所有者は UID 1000 とし、所有者だけがアクセスできる権限を保ちます。
+4. PostgreSQL 用に空の `/srv/homelab/postgres/data/18/docker` を UID 999、権限 0700 で用意します。`.env` には元と同じデータベース名とユーザー名を設定します。
+5. リポジトリのルートで PostgreSQL を起動し、正常になったらダンプを読み込みます。`/path/to/snapshot` はバックアップのディレクトリに置き換えます。
 
 ```bash
+docker compose -f compose/ml-platform/compose.yml up -d --wait postgres
 docker compose -f compose/ml-platform/compose.yml exec -T postgres sh -c \
   'pg_restore --exit-on-error --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
   < /path/to/snapshot/postgres.dump
 ```
 
-7. `./scripts/start.sh`、`./scripts/healthcheck.sh`、`./scripts/smoke-test.sh --verify <保存済みRUN_ID>` を実行し、元run・artifact・S3 probe・Kuma設定の復元を確認。
+復元後は `./scripts/start.sh` を実行します。`./scripts/smoke-test.sh --verify <保存済みRUN_ID>` で実験記録とファイルを照合し、Kuma の画面で監視設定を確認します。独立したストレージからの完全な復元は、[構築時の検証](validation.md)では未実施です。
 
-config archiveだけでは派生Docker image自体は保存しません。公式registry/PyPIから固定digest/hashで再buildします。
-checksumとdumpの読み取り成功だけで完全な復元を証明したことにはなりません。独立した場所で復元演習を行ってください。
+## 再起動後の確認
 
-## 再起動検証
-
-新規runを作成してIDを記録したあと、全serviceがrunningであることを確認します。
-VM再起動はSSH・エディタ・このセッションを切断します。再接続後に以下を実行します。
+再起動前に `./scripts/smoke-test.sh` で検証用の run を作り、ID を控えます。VM の再起動で SSH が切れるので、接続し直してから次を実行します。
 
 ```bash
-systemctl is-enabled docker containerd
-cat /proc/sys/kernel/random/boot_id
-./scripts/healthcheck.sh
+./scripts/wait-healthy.sh
 ./scripts/smoke-test.sh --verify <再起動前RUN_ID>
 ```
 
-daemon再起動は `sudo systemctl restart docker`、VM再起動は `sudo reboot` です。
-初回構築では、記録済み `.runtime/restart-baseline.json` を使い、`sudo bash scripts/verify-restart-and-reboot.sh` でdaemonの自動復旧と既存データを検証してからVMを再起動できます。
-このスクリプトはDockerのIPv4待機helper/drop-inを導入し、直前boot ID・container IDをbaselineへ記録します。
-このスクリプトは既存コンテナの `start/up` を実行せず、restart policyによる自動復旧を検査します。
-再接続後は `./scripts/wait-healthy.sh` で状態だけを待ち、保存済みrun IDのsmoke verifyを実行してください。
-再起動後の初回確認では `start.sh` を先に実行しないでください。自動復旧を検証できなくなります。
-Kumaの起動と既存dataも確認します。
-実施状況は [validation.md](validation.md) に記録し、daemon再起動・container再作成・VM再起動を区別します。
+自動復旧を確かめる間は `start.sh` を使わず、コンテナが自力で起動するのを待ちます。Kuma の監視設定も確認します。構築時に使った [verify-restart-and-reboot.sh](../scripts/verify-restart-and-reboot.sh) は、記録済みの `.runtime/restart-baseline.json` と照合し、Docker の再起動試験に成功すると VM を再起動します。
 
-## 更新とsecret変更
+## バージョンと認証情報の更新
 
-更新前に独立したバックアップを確保し、release notesと互換性を確認します。
-stable tagとdigestを一緒に更新し、MLflowの追加依存hashも公式PyPIで確認します。
-`pull` だけではdigestを固定したimageは更新されません。設定変更後にbuild/upと検証を行います。
-対象のタグと digest を更新したら、次の順に取得・起動・確認します。
+更新前に独立したストレージへバックアップを取り、リリースノートで互換性を確認します。Compose 設定ではタグとダイジェストを一緒に更新します。MLflow の追加パッケージを変えるときは PyPI のハッシュと照合します。
 
 ```bash
 docker compose -f compose/ml-platform/compose.yml pull postgres seaweedfs
@@ -158,9 +127,6 @@ docker compose -f compose/monitoring/compose.yml pull
 ./scripts/smoke-test.sh
 ```
 
-PostgreSQL major更新、MLflow/Kuma migrationのrollbackはbackupからの復元を計画します。
+PostgreSQL のメジャーバージョン更新にはデータの移行が必要です。MLflow や Kuma の更新でデータベースの構造を変更した後に元へ戻すには、更新前のバックアップを使います。
 
-`.env` の変更は単純なpassword rotationにはなりません。
-PostgreSQLの既存ロールpasswordはSQLで変更し、接続側の `.env` を合わせてMLflowを再作成します。
-SeaweedFSは既存の永続化credentialへの反映方法を該当版の公式手順で確認し、旧credentialが拒否されることまで検証します。
-secretをコマンドライン・shell history・Git・公開ログに出さない方法で実施してください。
+PostgreSQL のパスワードはデータベース内で変更し、接続に使う `.env` を更新して MLflow を再作成します。SeaweedFS の鍵は使用中のバージョンの手順に従って更新し、古い鍵でアクセスできないことを確認します。認証情報は Git、ログ、シェルの履歴に残さず管理します。

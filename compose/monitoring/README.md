@@ -1,29 +1,26 @@
-# monitoring
+# Uptime Kuma の設定
 
-Uptime Kuma 2.5.5のみを配置します。Prometheus/Grafanaは未導入です。
+管理画面は <http://192.168.0.8:3001> です。初回はここで管理者アカウントを作ります。
+
+## 監視先を登録する
+
+管理画面で HTTP モニターを追加します。登録例は次のとおりです。
+
+| 監視先 | URL | 正常とする HTTP ステータス |
+| --- | --- | --- |
+| MLflow | `http://192.168.0.8:5000/health` | 200 |
+| SeaweedFS | `http://192.168.0.8:8333/` | 403 |
+| Uptime Kuma | `http://192.168.0.8:3001/` | 200 |
+
+SeaweedFS は署名のないリクエストを拒否するので、403 が返れば監視は成功です。認証後の読み書きは [smoke-test.sh](../../scripts/smoke-test.sh) で確認できます。
+
+## サーバーの設定を変える
+
+バージョン、ポート、保存先は [compose.yml](compose.yml) で指定します。管理者アカウントと監視設定は VM の `/srv/homelab/uptime-kuma/data` に保存します。データベースは SQLite、ディレクトリの所有者は `1000:1000`、権限は 0700 です。
 
 ```bash
 cd /home/mdy/homelab/compose/monitoring
 docker compose up -d --wait --wait-timeout 240
-docker compose ps
-docker compose logs --tail=100 -f
-docker compose stop
 ```
 
-URL: http://192.168.0.8:3001 。初回アクセス時に管理者アカウントを作成します。
-dataは `/srv/homelab/uptime-kuma/data`、UID/GIDは1000:1000、permissionは0700。
-`UPTIME_KUMA_DB_TYPE=sqlite` でSQLiteを初期化し、任意のembedded MariaDBを無効化します。imageに含まれるHTTP healthcheckを利用します。
-restartは `unless-stopped`、ログは10MB × 3、非root・capability全削除・no-new-privilegesで起動します。
-
-監視対象の例:
-
-| 種別 | 対象 | 期待値 |
-| --- | --- | --- |
-| HTTP | `http://192.168.0.8:5000/health` | 200 |
-| HTTP | `http://192.168.0.8:8333/` | 403（未署名S3拒否） |
-| HTTP | `http://192.168.0.8:3001/` | 200 |
-
-監視設定・管理者作成はUIで行います。403監視はS3 HTTPの到達性と拒否を確認するだけです。
-署名付きS3とSQLを含む検証には `scripts/healthcheck.sh`、保存の検証には `scripts/smoke-test.sh` を使ってください。
-Docker socketはmountしません。PostgreSQLはKumaへ直接開放しません。
-Kumaの初期設定と監視対象追加は、ユーザー自身の管理者アカウントで行います。
+起動状態は `docker compose ps`、ログは `docker compose logs --tail=100 -f` で確認できます。停止するときは `docker compose stop` を実行します。

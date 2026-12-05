@@ -1,42 +1,33 @@
-# ml-platform
+# MLflow の設定
 
-PostgreSQLにmetadata、SeaweedFS S3にartifactを保存するMLflowスタックです。
+実験を記録する端末では、接続先に `http://192.168.0.8:5000` を指定します。パラメータや指標は PostgreSQL に、モデルやファイル（artifact）は SeaweedFS に保存します。どちらも MLflow が読み書きするので、実験用のコードには保存先の認証情報が要りません。
+
+## 設定ファイル
+
+| 変えたいもの | 編集するファイル |
+| --- | --- |
+| 接続を許可するホスト名、ブラウザーからの接続を許可するオリジン、評価の並列数 | [mlflow.env](mlflow.env) |
+| バージョン、公開ポート、メモリの上限、データの保存先 | [compose.yml](compose.yml) |
+| データベース名と認証情報、S3 の鍵とバケット名 | このディレクトリの `.env`。項目は [.env.example](.env.example) を参照 |
+| イメージのビルド手順と追加する Python パッケージ | [Dockerfile](Dockerfile) と [requirements.lock](requirements.lock) |
+
+`.env` は所有者だけが読める権限（0600）で VM に置きます。現在のバケット名は `mlflow-artifacts` です。MLflow は自宅 LAN 向けの HTTP サービスで、ユーザー認証と TLS は設定していません。
+
+## 設定を反映する
 
 ```bash
 cd /home/mdy/homelab/compose/ml-platform
 docker compose config --quiet
 docker compose up -d --build --wait --wait-timeout 420
-docker compose ps
-docker compose logs --tail=100 -f mlflow
-docker compose stop
 ```
 
-`.env` は0600・Git除外で、`POSTGRES_DB`、`POSTGRES_USER`、`POSTGRES_PASSWORD`、`SEAWEEDFS_ACCESS_KEY`、`SEAWEEDFS_SECRET_KEY`、`MLFLOW_ARTIFACT_BUCKET` が必須です。
-`.env.example` は変数名のみを記載します。初期bucket名は `mlflow-artifacts`。
+起動状態は `docker compose ps`、MLflow のログは `docker compose logs --tail=100 -f mlflow` で確認できます。この構成をまとめて停止するコマンドは `docker compose stop` です。
 
-PostgreSQLは5432をpublishせず、internalなdatabase networkに接続します。
-18以降の公式imageに合わせ、ホスト `/srv/homelab/postgres/data` をコンテナ `/var/lib/postgresql` へmountし、PGDATAを `/var/lib/postgresql/18/docker` に設定します。
-非root UID 999で起動し、`pg_isready` healthcheckを設定します。
-
-SeaweedFSは固定版の公式 `weed mini` を使用します。認証はAWS環境変数、bucket作成は `S3_BUCKET` で初期化します。
-S3だけを `192.168.0.8:8333` にpublishします。master・filer・volume・gRPC・adminポートは内部のみです。
-WebDAV、Iceberg、Lance、Admin UIは無効化します。mini内部のadmin/maintenance用処理は公開しません。
-SeaweedFS healthcheckはmasterとfilerの応答を確認し、MLflow healthcheckで署名付きS3 bucketアクセスも確認します。
-
-MLflowの公式GHCR imageをdigestで固定し、PostgreSQL driverとS3 clientを `requirements.lock` のSHA256で追加します。
-派生imageは `homelab/mlflow:3.16.1-r4` です。
-HTTP workerは1とし、今回使わないGenAI job executionを無効化してメモリ使用を抑えます。
-Start Demoのscorer実行時に発生したimport待機を避けるため、`MLFLOW_DISABLE_TELEMETRY=true` とし、ローカル評価のworkerを2に制限します。
-`artifact-proxy/` の小さなプラグインで、サーバー内部SDKがSQL tracking URIを使う場合だけproxy artifact URIを実際のS3保存先へ解決します。
-通常のHTTPクライアントは従来どおりMLflow経由でartifactを操作します。
-build時に `pip check`、import、artifactプラグインの6件の回帰テストを実行します。build contextは必要なソースだけに限定し、secretはimageに入れません。
-`entrypoint.py` は毎回SQL/S3を待ち、passwordをURLエスケープしてbackend URIを環境変数に設定します。
-`--serve-artifacts --artifacts-destination s3://mlflow-artifacts` により、クライアントはS3 credentialを持たずにartifactを利用できます。
-新しいexperimentのURIは `mlflow-artifacts:/...` です。 `--default-artifact-root s3://...` を併用しません。
-Start Demoで生成したデータは `MLflow Demo` experimentに保存され、再度押した場合は既存デモを開きます。
+## 実験を記録する例
 
 ```python
 import mlflow
+
 mlflow.set_tracking_uri("http://192.168.0.8:5000")
 mlflow.set_experiment("my-experiment")
 with mlflow.start_run():
@@ -45,7 +36,4 @@ with mlflow.start_run():
     mlflow.log_text("hello", "hello.txt")
 ```
 
-全コンテナを非root・capability全削除・no-new-privilegesで運用し、各ログは10MB × 3に制限します。
-MLflowは信頼するLAN内向けのHTTPサービスです。アプリのユーザー認証やTLSは今回設定していません。
-Host/CORSチェックはユーザー認証や送信元IP制限ではありません。LAN以外へ公開する場合は別途アクセス制御が必要です。
-復旧用S3 probeとMLflow test runは `scripts/smoke-test.sh` で作成します。
+[サーバーの構成と設定の理由](../../docs/architecture.md) · [検証記録](../../docs/validation.md)
