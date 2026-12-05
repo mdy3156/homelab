@@ -90,6 +90,7 @@ services:
   mlflow:
     <<: *common
     image: homelab/mlflow:3.16.1-r4
+    env_file: mlflow.env
     build:
       context: .
       dockerfile: Dockerfile
@@ -107,17 +108,6 @@ services:
       MLFLOW_S3_ENDPOINT_URL: http://seaweedfs:8333
       MLFLOW_BOTO_CLIENT_ADDRESSING_STYLE: path
       MLFLOW_ARTIFACT_BUCKET: ${MLFLOW_ARTIFACT_BUCKET:?Set MLFLOW_ARTIFACT_BUCKET in .env}
-      MLFLOW_SERVER_ALLOWED_HOSTS: "192.168.0.8:5000,ubuntu-infra:5000,mlflow:5000,localhost:5000,127.0.0.1:5000,mlflow.ysakurai.dev"
-      MLFLOW_SERVER_CORS_ALLOWED_ORIGINS: "http://192.168.0.8:5000,http://ubuntu-infra:5000,https://mlflow.ysakurai.dev"
-      MLFLOW_ENABLE_PROXY_MULTIPART_UPLOAD: "false"
-      # Tracking only: default GenAI job consumers are unnecessary on this VM.
-      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
-      # Avoid a concurrent import deadlock in demo scorer telemetry on 3.16.1.
-      MLFLOW_DISABLE_TELEMETRY: "true"
-      # Bound the demo's local evaluation concurrency on this small VM.
-      MLFLOW_GENAI_EVAL_MAX_WORKERS: "2"
-      HOME: /tmp
-      PYTHONDONTWRITEBYTECODE: "1"
     depends_on:
       postgres:
         condition: service_healthy

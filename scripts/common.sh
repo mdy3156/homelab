@@ -15,3 +15,10 @@ require_docker() {
         exit 1
     }
 }
+
+# Pass MLflow-specific up options (e.g. --build) through unchanged.
+start_stacks() {
+    "${ML_COMPOSE[@]}" up -d "$@" --wait --wait-timeout 420
+    "${MON_COMPOSE[@]}" up -d --wait --wait-timeout 240
+    "$REPO_ROOT/scripts/healthcheck.sh"
+}

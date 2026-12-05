@@ -61,9 +61,7 @@ gzip -t "$output/seaweedfs.tar.gz" "$output/uptime-kuma.tar.gz" "$output/config.
 "${ML_COMPOSE[@]}" start seaweedfs mlflow
 "${MON_COMPOSE[@]}" start uptime-kuma
 resume_needed=false
-"${ML_COMPOSE[@]}" up -d --wait --wait-timeout 420
-"${MON_COMPOSE[@]}" up -d --wait --wait-timeout 240
-"$REPO_ROOT/scripts/healthcheck.sh"
+start_stacks
 rm -- "$output/INCOMPLETE"
 touch "$output/COMPLETE"
 echo "Backup completed: $output"

@@ -1,128 +1,41 @@
-# ubuntu-infra homelab
+# ubuntu-infra 自宅サーバー
 
-Proxmox上のUbuntu VM `ubuntu-infra` を、自宅LAN向けの軽量インフラホストとして管理します。
-PostgreSQL・MLflow・SeaweedFSを `ml-platform`、Uptime Kumaを `monitoring` の独立したComposeプロジェクトで運用します。
-ゲームサーバー、Home Assistant、Cloudflare Tunnel、Prometheus/Grafanaは含みません。
+自宅 LAN の Ubuntu VM で機械学習の実験を記録しています。MLflow がパラメータや指標を PostgreSQL に、モデルなどの artifact を SeaweedFS に保存します。実験を行う端末では、接続先に `MLFLOW_TRACKING_URI=http://192.168.0.8:5000` を指定します。
 
-| サービス | URL / 接続先 | 用途 |
+| サービス | 接続先 | 用途 |
 | --- | --- | --- |
-| MLflow | http://192.168.0.8:5000 | UI・Tracking API・artifact代理転送 |
-| SeaweedFS S3 | http://192.168.0.8:8333 | 署名付きS3 API |
-| Uptime Kuma | http://192.168.0.8:3001 | 稼働監視・初回管理者設定 |
-| PostgreSQL | `postgres:5432` / Docker内部のみ | MLflow metadata |
+| MLflow | <http://192.168.0.8:5000> | 実験結果の閲覧、run と artifact の読み書き |
+| Uptime Kuma | <http://192.168.0.8:3001> | 稼働監視。初回はここで管理者を登録 |
+| SeaweedFS | `http://192.168.0.8:8333` | S3 API に直接接続する場合に使用。署名が必要 |
+| PostgreSQL | `postgres:5432` | MLflow が使う内部データベース |
 
-MLflowからの接続は `postgres:5432` と `http://seaweedfs:8333` を使います。
-クライアントは `MLFLOW_TRACKING_URI=http://192.168.0.8:5000` だけでartifactも操作できます。
-イメージは検証済みの安定版タグとdigestで固定し、MLflow追加依存はバージョンとSHA256で固定しています。
-採用版と公式情報は [architecture.md](docs/architecture.md)、構築・検証の実績は [validation.md](docs/validation.md) を参照してください。
+## 起動と確認
 
-## ディレクトリ
-
-```text
-/home/mdy/homelab/                 # Git管理する設定
-├── compose/
-│   ├── ml-platform/               # compose.yml, Dockerfile, Python設定, lock
-│   │   ├── .env                  # 実secret・Git除外・0600
-│   │   └── .env.example          # 変数名だけ・Git管理
-│   └── monitoring/               # Uptime Kumaのみ
-├── scripts/                      # 導入・起動・検証・バックアップ
-├── systemd/                      # Docker起動前のLAN IPv4確認
-├── docs/                         # 設計・ネットワーク・運用・検証
-├── .runtime/                     # 検証run IDなど・Git除外
-├── .gitignore
-└── README.md
-
-/srv/homelab/                     # 実データ・Gitの外
-├── postgres/data/18/docker/      # PostgreSQL 18 PGDATA、UID 999、0700
-├── seaweedfs/data/               # volumes・filer metadata・設定、UID 1000、0700
-├── uptime-kuma/data/             # SQLite・設定、UID 1000、0700
-└── backups/                     # 初期の一時バックアップ先、mdy、0700
-```
-
-## 初期構築
-
-VMを確認したうえで作成した [provision-host.sh](scripts/provision-host.sh) は、Docker公式APTリポジトリを登録し、Engine・Compose・Buildxを導入します。
-データ用ディレクトリを作成し、Dockerを自動起動させ、`mdy` をdockerグループに追加します。
-Dockerのsystemd drop-inで、公開portに使う192.168.0.8が存在するまで起動を待機します。
-既存データの所有権は変更せず、既存の競合パッケージがあれば停止します。
+初めて構築する場合は、先に[初期構築の手順](docs/operations.md#初期構築)で Docker と認証情報を用意してください。構築済みの VM では、リポジトリのルートで次のコマンドを使います。
 
 ```bash
-cd /home/mdy/homelab
-sudo bash scripts/provision-host.sh
-# いったんSSHをログアウトして再接続し、グループ追加を反映
-docker version
-docker compose version
-docker ps
-./scripts/start.sh
-./scripts/smoke-test.sh
+./scripts/start.sh        # MLflow と監視を起動
+./scripts/healthcheck.sh  # 状態、接続先、公開ポートを確認
+./scripts/smoke-test.sh   # 検証用の run を作り、artifact の読み書きを確認
 ```
 
-再ログイン前は `sg docker -c '/home/mdy/homelab/scripts/start.sh'` でも実行できます。
-Dockerグループはホスト上でroot相当の操作権限を持つため、信頼するユーザーだけを追加します。
-初期 `.env` は安全な乱数から作成済みです。別ホストでは `.env.example` をコピーし、DB名・ユーザー名・十分長いsecretと `MLFLOW_ARTIFACT_BUCKET=mlflow-artifacts` を設定します。
+ログの確認や個別の停止は [MLflow](compose/ml-platform/README.md) と [Uptime Kuma](compose/monitoring/README.md) の手順を参照してください。
 
-## 起動・停止・ログ
+## 設定を変える場所
 
-```bash
-cd /home/mdy/homelab
-./scripts/start.sh
-./scripts/healthcheck.sh
-docker compose -f compose/ml-platform/compose.yml logs --tail=100 -f
-docker compose -f compose/monitoring/compose.yml logs --tail=100 -f
-# 一時停止（明示的に停止したコンテナはVM再起動だけでは復旧しません）
-docker compose -f compose/ml-platform/compose.yml stop
-docker compose -f compose/monitoring/compose.yml stop
-# 再開
-./scripts/start.sh
-```
-
-`down` でコンテナを削除してもbind mountの実データは残りますが、次のVM起動ではコンテナが存在せず自動復旧しません。
-通常の運用はコンテナを起動したままにします。`unless-stopped` とDockerのsystemd自動起動により復旧します。
-Docker起動時には指定のLAN IPv4を待ち、MLflowは起動ごとにSQL/S3の準備を待ちます。
-ログは各コンテナ最大10MB × 3ファイルに制限します。
-
-## 更新
-
-1. `./scripts/backup.sh` を実行し、別ストレージへコピーして復元できることを確認。
-2. 公式リリースとDocker registryで新しいstableタグ・digestを確認。
-3. Composeのタグ/digest、MLflow Dockerfileのbase digest、必要に応じて依存lockを更新。
-4. `docker compose -f compose/ml-platform/compose.yml pull postgres seaweedfs` と `docker compose -f compose/monitoring/compose.yml pull` を実行。
-5. `./scripts/start.sh` と `./scripts/smoke-test.sh` で確認してGitへ記録。
-
-PostgreSQLのmajor更新は単なるタグ変更で済みません。dump/restoreまたは `pg_upgrade` を別途計画します。
-MLflow・KumaのDB schema migration後に古いイメージへ戻す場合も、対応するバックアップの復元が必要です。
-自動イメージ更新は設定していません。詳しくは [operations.md](docs/operations.md)。
-
-## バックアップとsecret
-
-```bash
-./scripts/backup.sh
-# 独立したSSD/HDDを用意した後
-BACKUP_DIR=/mnt/backup/homelab ./scripts/backup.sh
-```
-
-**同一SSD内のコピーは本当のバックアップではありません。** 現在の `/srv/homelab/backups` は誤操作から戻すための一時コピーです。
-`backup.sh` はMLflow・SeaweedFS・Kumaを短時間停止し、PostgreSQL dump、SeaweedFSの全 `/data`、Kumaの全 `/app/data`、Compose/configを保存して再開します。
-バックアップは `.env` も含むため、フォルダ0700・ファイル0600で保護し、独立ストレージへ暗号化して保管してください。
-自動スケジュール、削除ポリシー、別ディスクへのmount設定は今回まだ作成していません。
-
-`.env`・検証出力・dump・アーカイブはGitから除外します。`.dockerignore` でも `.env` をbuild contextから除外します。
-secretを表示する `docker compose config` や `docker inspect` の全出力をそのまま共有しないでください。構文検証には `config --quiet` を使います。
-新しい `.env` を設定しても既存PostgreSQLのpasswordは自動変更されません。SeaweedFSも永続化された認証情報との整合を確認して変更します。
-このリポジトリにはremoteを設定せず、GitHubへpushしません。
-
-## トラブルシューティング
-
-| 症状 | 確認・対応 |
+| 変更したいもの | ファイル |
 | --- | --- |
-| `docker: command not found` | 管理者権限で `provision-host.sh` を実行 |
-| Docker socket permission denied | SSH再接続、`id` のdockerグループを確認、または `sg docker -c 'docker ps'` |
-| bind mountのpermission denied | UID・permissionを確認。PostgreSQLは999、他のデータは1000。既存データを一律chmod/chownしない |
-| `Cannot assign requested address` | `ip -4 addr` で192.168.0.8を確認。DockerのIPv4待機drop-inを `systemctl cat docker` で確認。失敗後に実networkが消えた場合はoperationsの復旧手順を使用 |
-| MLflow起動待ち | PostgreSQL・SeaweedFS healthとログを確認。起動時はSQL認証とS3 bucketを待機 |
-| MLflow Host/CORS拒否 | 指定のURLを利用。別のLAN hostnameを使う場合はallowed-hosts/originsへ限定的に追加 |
-| S3の403 | 未署名リクエストの403は正常。 `.env` のcredentialで署名し、endpointとpath-styleを確認 |
-| restart後に戻らない | Dockerがenabledか、直前に `stop/down` していないか確認 |
-| 容量不足・OOM | `df -h`、`free -h`、`docker stats --no-stream`、`docker inspect --format '{{.State.OOMKilled}}' <container>` を確認 |
+| MLflow・PostgreSQL・SeaweedFS のイメージ、ポート、メモリ、保存先 | [ML 基盤の Compose 設定](compose/ml-platform/compose.yml) |
+| MLflow に許可するホスト名とオリジン、評価ワーカー数 | [MLflow の実行設定](compose/ml-platform/mlflow.env) |
+| DB・S3 の認証情報、artifact のバケット名 | `compose/ml-platform/.env`（[設定例](compose/ml-platform/.env.example)、Git 管理外） |
+| Uptime Kuma のイメージ、ポート、保存先 | [監視の Compose 設定](compose/monitoring/compose.yml) |
+| Docker が LAN アドレスを待つ起動条件 | [systemd の設定](systemd/docker.service.d/20-homelab-lan-ip.conf) |
 
-LAN上の別端末からの到達確認、Kumaの管理者作成、独立したバックアップ先の用意は [operations.md](docs/operations.md) を参照してください。
+実データは VM の `/srv/homelab/` 以下にあります。バックアップの初期保存先も同じ SSD 上の `/srv/homelab/backups` です。ディスク故障に備えるには、認証情報を含むバックアップを暗号化し、独立したストレージに保管してください。
+
+## 運用資料
+
+- [運用手順](docs/operations.md) — バックアップと復元、更新、再起動、障害時の確認
+- [スクリプト一覧](scripts/README.md) — 各コマンドの用途と必要な権限
+- [構成と採用バージョン](docs/architecture.md)・[ネットワーク構成](docs/networking.md)
+- [検証記録](docs/validation.md) — VM 再起動後のデータ照合、過去の障害と対策

@@ -1,5 +1,24 @@
 # 運用手順
 
+## 初期構築
+
+対象は Ubuntu 26.04 の VM `ubuntu-infra` です。`mdy` ユーザーと LAN アドレス `192.168.0.8/24` を用意し、リポジトリのルートで実行します。
+
+```bash
+sudo bash scripts/provision-host.sh
+```
+
+`provision-host.sh` は Docker と Compose を導入し、データディレクトリを作成します。Docker は指定の LAN アドレスが付いてから起動します。`mdy` に追加した docker グループの権限を反映するため、SSH でログインし直してください。このグループはホスト上で root 相当の権限を持ちます。
+
+新しいホストでは次のコマンドで設定ファイルを作り、すべての項目に値を入れます。パスワードと鍵には乱数を使い、`MLFLOW_ARTIFACT_BUCKET` には `mlflow-artifacts` を指定します。既存ホストの設定はそのまま使います。
+
+```bash
+cd /home/mdy/homelab
+(umask 077; cp -n compose/ml-platform/.env.example compose/ml-platform/.env)
+```
+
+設定を記入したら `./scripts/start.sh` で起動し、`./scripts/smoke-test.sh` で検証用の run と artifact を保存します。
+
 ## 日常確認
 
 ```bash
@@ -17,6 +36,8 @@ free -h
 全コンテナのhealthと実際の公開portを確認し、Kuma UIでMLflow HTTPとS3 HTTPを監視します。
 Kumaは初回UIで管理者アカウントを作成してください。初回のセットアップ画面はLANから利用可能です。
 署名付きS3・SQLを含む稼働確認はMLflowコンテナのhealthcheckが行います。
+
+両方を一時停止するには、各 Compose プロジェクトで `docker compose stop` を実行します。明示的に停止したコンテナは VM を再起動しても停止したままです。`./scripts/start.sh` で再開してください。
 
 ## バックアップ
 
@@ -107,6 +128,15 @@ docker compose -f compose/monitoring/compose.yml up -d --force-recreate --wait
 更新前に独立したバックアップを確保し、release notesと互換性を確認します。
 stable tagとdigestを一緒に更新し、MLflowの追加依存hashも公式PyPIで確認します。
 `pull` だけではdigestを固定したimageは更新されません。設定変更後にbuild/upと検証を行います。
+対象のタグと digest を更新したら、次の順に取得・起動・確認します。
+
+```bash
+docker compose -f compose/ml-platform/compose.yml pull postgres seaweedfs
+docker compose -f compose/monitoring/compose.yml pull
+./scripts/start.sh
+./scripts/smoke-test.sh
+```
+
 PostgreSQL major更新、MLflow/Kuma migrationのrollbackはbackupからの復元を計画します。
 
 `.env` の変更は単純なpassword rotationにはなりません。
@@ -123,6 +153,20 @@ secretをコマンドライン・shell history・Git・公開ログに出さな�
 Start Demoを再度押すと既存データを返し、重複生成を避けます。
 MLflowを更新する際はimage build内の回帰テストに加え、デモAPIの完了と通常のrun/artifactの操作も確認します。
 以前の画面が待機表示のままなら、修正版の起動後にブラウザーを再読み込みしてください。
+
+## 症状から調べる
+
+| 症状 | 確認・対応 |
+| --- | --- |
+| `docker: command not found` | 管理者権限で `provision-host.sh` を実行 |
+| Docker socket permission denied | SSH再接続、`id` のdockerグループを確認、または `sg docker -c 'docker ps'` |
+| bind mountのpermission denied | UID・permissionを確認。PostgreSQLは999、他のデータは1000。既存データを一律chmod/chownしない |
+| `Cannot assign requested address` | `ip -4 addr` で192.168.0.8を確認。DockerのIPv4待機drop-inを `systemctl cat docker` で確認。失敗後に実networkが消えた場合はoperationsの復旧手順を使用 |
+| MLflow起動待ち | PostgreSQL・SeaweedFS healthとログを確認。起動時はSQL認証とS3 bucketを待機 |
+| MLflow Host/CORS拒否 | 指定のURLを利用。別のLAN hostnameを使う場合はallowed-hosts/originsへ限定的に追加 |
+| S3の403 | 未署名リクエストの403は正常。 `.env` のcredentialで署名し、endpointとpath-styleを確認 |
+| restart後に戻らない | Dockerがenabledか、直前に `stop/down` していないか確認 |
+| 容量不足・OOM | `df -h`、`free -h`、`docker stats --no-stream`、`docker inspect --format '{{.State.OOMKilled}}' <container>` を確認 |
 
 ## 今後の追加
 
