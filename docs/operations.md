@@ -19,6 +19,48 @@ cd /home/mdy/homelab
 
 設定を記入したら `./scripts/start.sh` で起動し、`./scripts/smoke-test.sh` で検証用の run と artifact を保存します。
 
+## 拡張からVMへの反映まで
+
+### 1. 作業用のリポジトリで変更する
+
+リポジトリのルートで `git switch main`、`git pull --ff-only origin main` を実行します。既存サービスの変更はそのサービスの Compose 設定にまとめます。独立したサービスを追加するときは `compose/<サービス名>/compose.yml` を作り、次の箇所も更新します。
+
+| 対象 | 変更内容 |
+| --- | --- |
+| [起動処理](../scripts/common.sh)・[起動コマンド](../scripts/start.sh) | 新しい Compose プロジェクトを定義し、設定の検査と起動の対象に加える |
+| [稼働確認](../scripts/healthcheck.sh)・[ネットワーク検査](../scripts/check-container-network.py) | サービスの応答を確認し、想定する公開ポートと接続先を登録する |
+| [ホストの準備](../scripts/provision-host.sh)・[バックアップ](../scripts/backup.sh) | 永続データを持つサービスの保存先、所有者、バックアップ・復元方法を追加する |
+| [README](../README.md) | 普段使うサービスの名前と接続先を載せる。内部構成は各サービスの README に書く |
+
+変更した Compose ディレクトリで `docker compose config --quiet` を実行します。必要な環境変数は手元で設定し、Git には変数名を記した `.env.example` を含めます。実際の認証情報は各ホストの `.env` で管理します。
+
+### 2. main にプッシュする
+
+リポジトリのルートで `git status --short` を確認し、今回変更したファイルを `git add` で指定します。新しく作ったファイルも含めます。
+
+```bash
+git diff --cached
+git commit -m "変更内容を記入"
+git push origin main
+```
+
+### 3. ubuntu-infra に反映する
+
+VM に SSH で入り、更新前の状態をバックアップしてから設定を取り込みます。`backup.sh` の実行中はサービスが一時停止します。
+
+```bash
+cd /home/mdy/homelab
+git switch main && ./scripts/backup.sh && git pull --ff-only origin main
+```
+
+変更で追加した環境変数を VM の `.env` に記入し、新しいデータディレクトリを指定の所有者・権限で用意します。その後、次を実行します。
+
+```bash
+./scripts/start.sh
+```
+
+`start.sh` は登録済みの Compose プロジェクトを起動し、稼働確認まで実行します。追加したサービスは README の接続先から開いて動作を確認します。MLflow の保存処理を変更したときは `./scripts/smoke-test.sh` で run と artifact の読み書きも確認します。
+
 ## 日常確認
 
 ```bash

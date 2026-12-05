@@ -18,4 +18,4 @@ export MLFLOW_TRACKING_URI=http://192.168.0.8:5000
 ./scripts/healthcheck.sh
 ```
 
-[MLflow の設定](compose/ml-platform/README.md) · [Uptime Kuma の設定](compose/monitoring/README.md) · [運用手順](docs/operations.md)
+[MLflow の設定](compose/ml-platform/README.md) · [Uptime Kuma の設定](compose/monitoring/README.md) · [拡張からVMへの反映まで](docs/operations.md#拡張からvmへの反映まで) · [運用手順](docs/operations.md)
