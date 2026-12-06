@@ -67,34 +67,48 @@ source "$HOME/.local/share/homelab-weights-venv/bin/activate"
 python -m pip install 'mlflow-skinny==3.16.1'
 ```
 
-次の例は MLflow の `drive-upload-test` に新しい run を1件作り、16バイトのテストファイルを共有フォルダに保存します。
+次の例では MLflow に検証用の run を作り、16バイトのファイルを共有フォルダに保存します。run 名には毎回別の名前を使います。
 
 ```bash
 work_dir=$(mktemp -d)
 python -c 'import struct, sys; open(sys.argv[1], "wb").write(struct.pack("<4f", 1, 2, 3, 4))' "$work_dir/weights.bin"
 run_id=$(python - <<'PY'
 import mlflow
+from uuid import uuid4
 
 mlflow.set_experiment("drive-upload-test")
-with mlflow.start_run(run_name="drive-smoke-test") as run:
+with mlflow.start_run(run_name=f"smoke-{uuid4().hex[:8]}") as run:
     print(run.info.run_id)
 PY
 )
 python scripts/upload_weights.py "$run_id" "$work_dir/weights.bin"
 ```
 
-MLflow でこの run を開き、**Tags** の `weights.drive.<ファイルID>` にある `url` から Drive のファイルをダウンロードします。ダウンロードしたファイルの SHA-256 がタグの `sha256` と一致すれば、参照から元の重みを取得できています。Linux では `sha256sum weights.bin`、macOS では `shasum -a 256 weights.bin` で照合できます。
+MLflow でこの run を開き、**Tags** の `weights.drive.<ファイルID>` にある `url` からファイルを開きます。タグの `path` と Drive の保存場所、`size_bytes` と元のファイルサイズが一致することを確認します。
 
 ## 学習済みの重みを保存する
 
-学習端末で同じ Drive 接続と環境変数を用意します。書き込みが完了したチェックポイントと、保存先の run ID を指定します。
+Drive の階層には MLflow の **experiment 名 / run 名 / ファイル名** を使います。たとえば experiment を `NameThatLLM`、run を `run0001` として学習した場合、保存先は次のようになります。
+
+```text
+NameThatLLM/
+└── run0001/
+    ├── epoch-003.safetensors
+    └── best.safetensors
+```
+
+学習端末で書き込みが完了したチェックポイントを指定します。experiment 名と run 名は run ID から自動で取得します。同じ experiment 内では、実験ごとに異なる run 名を付けてください。
 
 ```bash
 python scripts/upload_weights.py '既存のrun ID' checkpoints/best.safetensors
 ```
 
-Drive の保存先は `共有フォルダ/run ID/SHA-256/元のファイル名` です。サイズと SHA-256 が一致すると、スクリプトが run のタグにファイル ID、URL、名前、バイト数、SHA-256 を記録します。同名でも内容が変われば別のファイルとして残ります。転送後にタグの保存だけが失敗したときは、同じ run ID とファイルで再実行できます。
+同じ場所に同名のファイルがあれば、内容が同じでもコマンドはエラーで終了します。複数のチェックポイントを残すときは、ファイル名に epoch や step を含めます。この上書き禁止はアップロードコマンドのルールです。Drive の編集権限は従来どおりです。
+
+アップロード後は Drive のファイル ID とサイズを確認し、MLflow に URL、ファイル ID、相対パス、名前、バイト数を記録します。タグの保存だけが失敗したときは、同じコマンドに `--register-id 表示されたファイルID` を付けると参照だけを登録できます。旧形式で登録したファイルは、既存の run の URL から引き続き開けます。
 
 ## 実機での確認結果
 
-2026年12月6日、`ubuntu-dev` から上記の共有フォルダに 16 バイトの `weights.bin` を送りました。`ubuntu-infra` の MLflow からタグを読み返し、そのファイル ID で Drive から取得した内容が元の 16 バイトと一致することを確認しました。検証 run は `drive-upload-test` の `ubuntu-dev-drive-smoke-test` です。
+旧形式の検証では2026年12月6日、`ubuntu-dev` から上記の共有フォルダに 16 バイトの `weights.bin` を送りました。`ubuntu-infra` の MLflow からタグを読み返し、そのファイル ID で Drive から取得した内容が元の 16 バイトと一致することを確認しました。検証 run は `drive-upload-test` の `ubuntu-dev-drive-smoke-test` です。
+
+階層を変更した後は `drive-upload-test/write-once-5c9a4957/best.bin` で上書き禁止を検証しました。内容を変えて同じ名前で再送するとコマンドはエラーで終了し、最初に記録したファイル ID から元の内容を取得できました。
