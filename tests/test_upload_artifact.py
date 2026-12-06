@@ -10,16 +10,16 @@ from unittest.mock import patch
 from mlflow import MlflowClient
 from mlflow.exceptions import MlflowException
 
-from scripts.upload_weights import upload_weights
+from scripts.upload_artifact import upload_artifact
 
 
-class UploadWeightsTest(unittest.TestCase):
+class UploadArtifactTest(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         self.path = root / "epoch 1.bin"
-        self.path.write_bytes(b"first checkpoint")
+        self.path.write_bytes(b"first artifact")
         self.enterContext(patch.dict(os.environ, MLFLOW_ALLOW_FILE_STORE="true"))
         self.client = MlflowClient(tracking_uri=(root / "tracking").as_uri())
         experiment = self.client.create_experiment("NameThatLLM")
@@ -27,8 +27,8 @@ class UploadWeightsTest(unittest.TestCase):
         self.drive_root = "gdrive,root_folder_id=folder-id:"
         self.directory = self.drive_root + "NameThatLLM/run0001"
         self.objects = {}
-        self.writes = self.enterContext(patch("homelab_weights.client.subprocess.run", side_effect=self.rclone))
-        self.enterContext(patch("homelab_weights.client.subprocess.check_output", side_effect=self.output))
+        self.writes = self.enterContext(patch("homelab_artifacts.client.subprocess.run", side_effect=self.rclone))
+        self.enterContext(patch("homelab_artifacts.client.subprocess.check_output", side_effect=self.output))
 
     def rclone(self, args, check=False, **kwargs):
         op = args[1]
@@ -59,7 +59,7 @@ class UploadWeightsTest(unittest.TestCase):
                            if key.startswith(prefix) and "/" not in key[len(prefix):]])
 
     def upload(self, **kwargs):
-        return upload_weights(self.client, self.run_id, self.path, "gdrive", "folder-id", **kwargs)
+        return upload_artifact(self.client, self.run_id, self.path, "gdrive", "folder-id", **kwargs)
 
     def tags(self):
         return self.client.get_run(self.run_id).data.tags
@@ -69,12 +69,12 @@ class UploadWeightsTest(unittest.TestCase):
         ref = self.upload()
         self.assertEqual(ref["path"], "NameThatLLM/run0001/epoch 1.bin")
         self.assertNotIn("sha256", ref)
-        for data in (b"first checkpoint", b"other checkpoint"):
+        for data in (b"first artifact", b"other artifact"):
             self.path.write_bytes(data)
             with self.assertRaises(FileExistsError):
                 self.upload()
         self.assertEqual(len(self.objects), 1)
-        self.assertEqual(json.loads(self.tags()["weights.drive.file-0"]), ref)
+        self.assertEqual(json.loads(self.tags()["artifacts.drive.file-0"]), ref)
         self.path = self.path.rename(self.path.with_name("best.bin"))
         self.assertNotEqual(self.upload()["file_id"], ref["file_id"])
 
@@ -87,7 +87,7 @@ class UploadWeightsTest(unittest.TestCase):
         self.writes.side_effect = fail_copy
         with self.assertRaises(subprocess.CalledProcessError):
             self.upload()
-        self.assertFalse(any(k.startswith("weights.") for k in self.tags()))
+        self.assertFalse(any(k.startswith("artifacts.") for k in self.tags()))
 
     def test_registration_retry_requires_matching_id(self):
         with patch.object(self.client, "set_tag", side_effect=MlflowException("network error")):
@@ -110,7 +110,7 @@ class UploadWeightsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "staged file"):
             self.upload()
         self.assertEqual(self.objects, {})
-        self.assertNotIn("weights.drive.file-0", self.tags())
+        self.assertNotIn("artifacts.drive.file-0", self.tags())
 
     def test_existing_legacy_tag_is_preserved(self):
         previous = json.dumps({"file_id": "legacy", "sha256": "old-digest"})

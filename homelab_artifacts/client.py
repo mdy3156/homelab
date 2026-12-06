@@ -1,4 +1,4 @@
-"""Save and fetch checkpoints using MLflow run tags and Google Drive file IDs."""
+"""Save and fetch artifacts using MLflow run tags and Google Drive file IDs."""
 import json
 import os
 from pathlib import Path
@@ -36,17 +36,17 @@ def entries(directory):
     return json.loads(result.stdout)
 
 
-def checkpoint_entries(directory, filename):
+def artifact_entries(directory, filename):
     return [item for item in entries(directory) if item["Name"] == filename]
 
 
-def publish_checkpoint(path, root, relative_path, size):
+def publish_artifact(path, root, relative_path, size):
     directory = root + relative_path.rsplit("/", 1)[0]
-    if checkpoint_entries(directory, path.name):
-        raise FileExistsError(f"Checkpoint already exists: {relative_path}")
+    if artifact_entries(directory, path.name):
+        raise FileExistsError(f"Artifact already exists: {relative_path}")
 
     # Stage in the common root, even when the project/run folders don't exist yet.
-    # The prefix identifies the destination path, not the checkpoint contents.
+    # The prefix identifies the destination path, not the artifact contents.
     prefix = f".upload-{uuid.uuid5(uuid.NAMESPACE_URL, relative_path).hex}-"
     staging_name = prefix + uuid.uuid4().hex
     staging = root + staging_name
@@ -60,8 +60,8 @@ def publish_checkpoint(path, root, relative_path, size):
         staged = [item for item in listing if item["Name"] == staging_name]
         if len(staged) != 1 or not staged[0].get("ID") or staged[0].get("Size") != size:
             raise ValueError("Drive did not confirm the staged file.")
-        if checkpoint_entries(directory, path.name):
-            raise FileExistsError(f"Checkpoint already exists: {relative_path}")
+        if artifact_entries(directory, path.name):
+            raise FileExistsError(f"Artifact already exists: {relative_path}")
         # Drive renames our staged object by ID. Do not let moveto replace a
         # destination object (Drive itself permits multiple files of one name).
         subprocess.run(["rclone", "moveto", "--no-check-dest", "--retries", "1",
@@ -72,13 +72,13 @@ def publish_checkpoint(path, root, relative_path, size):
     return staged[0]["ID"]
 
 
-def upload_weights(client, run_id, path, remote, folder_id, *, register_id=None):
+def upload_artifact(client, run_id, path, remote, folder_id, *, register_id=None):
     if not re.fullmatch(r"[0-9a-f]{32}", run_id):
         raise ValueError("Expected a 32-character MLflow run ID.")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", folder_id):
         raise ValueError("Expected the Drive folder ID from the folder URL.")
     if not path.is_file():
-        raise ValueError(f"Expected a checkpoint file: {path}")
+        raise ValueError(f"Expected an artifact file: {path}")
 
     run = client.get_run(run_id)
     if run.info.lifecycle_stage != "active":
@@ -97,12 +97,12 @@ def upload_weights(client, run_id, path, remote, folder_id, *, register_id=None)
     directory = f"{root}{project}/{run.info.run_name}"
     size = path.stat().st_size
     if register_id is None:
-        file_id = publish_checkpoint(path, root, relative_path, size)
+        file_id = publish_artifact(path, root, relative_path, size)
     elif re.fullmatch(r"[A-Za-z0-9_-]+", register_id):
         file_id = register_id
     else:
         raise ValueError("Expected a Google Drive file ID for --register-id.")
-    matches = checkpoint_entries(directory, path.name)
+    matches = artifact_entries(directory, path.name)
     if len(matches) != 1:
         raise ValueError(f"Expected one Drive file at {relative_path}. The run was not tagged.")
     stored = matches[0]
@@ -117,9 +117,9 @@ def upload_weights(client, run_id, path, remote, folder_id, *, register_id=None)
         "path": relative_path,
         "size_bytes": size,
     }
-    # One tag per Drive file keeps concurrent checkpoints independent.
+    # One tag per Drive file keeps concurrent artifacts independent.
     try:
-        client.set_tag(run_id, f"weights.drive.{file_id}", json.dumps(reference, ensure_ascii=False),
+        client.set_tag(run_id, f"artifacts.drive.{file_id}", json.dumps(reference, ensure_ascii=False),
                        synchronous=True)
     except MlflowException:
         print(f"Drive file saved. Retry tag registration with --register-id {file_id}.", file=sys.stderr)
@@ -127,20 +127,20 @@ def upload_weights(client, run_id, path, remote, folder_id, *, register_id=None)
     return reference
 
 
-def save_weights(run_id, path, *, remote="gdrive", folder_id=None, tracking_uri=None, register_id=None):
-    """Upload a checkpoint and return the reference stored in the MLflow run tag."""
-    folder_id = folder_id or os.getenv("WEIGHTS_DRIVE_FOLDER_ID")
+def save_artifact(run_id, path, *, remote="gdrive", folder_id=None, tracking_uri=None, register_id=None):
+    """Upload an artifact and return the reference stored in the MLflow run tag."""
+    folder_id = folder_id or os.getenv("ARTIFACT_DRIVE_FOLDER_ID")
     if not folder_id:
-        raise ValueError("Set WEIGHTS_DRIVE_FOLDER_ID or pass folder_id.")
-    return upload_weights(tracking_client(tracking_uri), run_id, Path(path), remote, folder_id,
+        raise ValueError("Set ARTIFACT_DRIVE_FOLDER_ID or pass folder_id.")
+    return upload_artifact(tracking_client(tracking_uri), run_id, Path(path), remote, folder_id,
                           register_id=register_id)
 
 
-def fetch_weights(run_id, name, *, into=".", remote="gdrive", tracking_uri=None, file_id=None):
-    """Download a named run checkpoint by Drive ID and return its new local Path."""
+def fetch_artifact(run_id, name, *, into=".", remote="gdrive", tracking_uri=None, file_id=None):
+    """Download a named run artifact by Drive ID and return its new local Path."""
     if (not isinstance(name, str) or not name or name in {".", ".."}
             or Path(name).name != name or "/" in name or "\\" in name or "\0" in name):
-        raise ValueError("Expected one checkpoint filename.")
+        raise ValueError("Expected one artifact filename.")
     if not re.fullmatch(r"[0-9a-f]{32}", run_id):
         raise ValueError("Expected a 32-character MLflow run ID.")
     target = Path(into) / name
@@ -150,37 +150,38 @@ def fetch_weights(run_id, name, *, into=".", remote="gdrive", tracking_uri=None,
     run = tracking_client(tracking_uri).get_run(run_id)
     if run.info.lifecycle_stage != "active":
         raise ValueError("The MLflow run has been deleted.")
-    candidates = []
-    prefix = "weights.drive."
+    candidates = {}
+    # Old and new tags can both refer to the same Drive file.
+    prefixes = ("artifacts.drive.", "weights.drive.")
     for key, value in run.data.tags.items():
-        if not key.startswith(prefix):
+        if not key.startswith(prefixes):
             continue
-        tag_id = key[len(prefix):]
+        tag_id = key.split(".", 2)[2]
         if file_id is not None and tag_id != file_id:
             continue
         ref = json.loads(value)
         if not isinstance(ref, dict):
-            raise ValueError(f"Invalid checkpoint tag: {key}")
+            raise ValueError(f"Invalid artifact tag: {key}")
         if ref.get("name") == name:
             if (ref.get("file_id") != tag_id or not re.fullmatch(r"[A-Za-z0-9_-]+", tag_id)
                     or type(ref.get("size_bytes")) is not int or ref["size_bytes"] < 0):
-                raise ValueError(f"Invalid checkpoint tag: {key}")
-            candidates.append(ref)
+                raise ValueError(f"Invalid artifact tag: {key}")
+            candidates[tag_id] = ref
     if not candidates:
-        raise ValueError(f"No matching checkpoint named {name!r} on run {run_id}.")
+        raise ValueError(f"No matching artifact named {name!r} on run {run_id}.")
     if len(candidates) > 1:
-        ids = ", ".join(ref["file_id"] for ref in candidates)
-        raise ValueError(f"Multiple checkpoints named {name!r}. Specify a file ID: {ids}")
+        ids = ", ".join(candidates)
+        raise ValueError(f"Multiple artifacts named {name!r}. Specify a file ID: {ids}")
 
-    ref = candidates[0]
+    ref = next(iter(candidates.values()))
     check_remote(remote)
     target.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".weights-", dir=target.parent) as temp:
-        download = Path(temp).absolute() / "checkpoint"
+    with TemporaryDirectory(prefix=".artifacts-", dir=target.parent) as temp:
+        download = Path(temp).absolute() / "artifact"
         subprocess.run(["rclone", "backend", "copyid", "--", f"{remote}:", ref["file_id"],
                         str(download)], check=True)
         if download.stat().st_size != ref["size_bytes"]:
-            raise ValueError("Downloaded checkpoint size does not match its MLflow tag.")
+            raise ValueError("Downloaded artifact size does not match its MLflow tag.")
         # Same filesystem. link publishes the complete file and atomically fails
         # if another process created the destination during the transfer.
         os.link(download, target)

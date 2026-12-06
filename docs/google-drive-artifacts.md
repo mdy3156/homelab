@@ -1,6 +1,6 @@
-# チームで重みを保存・取得する
+# チームで実験ファイルを保存・取得する
 
-共有に使うのは **MLflow の run ID とファイル名**です。保存する人は重みを Google Drive に送り、使う人は自分の端末で同じファイルを取得します。各自の端末から MLflow に接続できることと、各自の Google アカウントに Drive の権限があることが前提です。保存には編集権限、取得には閲覧・ダウンロード権限が必要です。
+共有に使うのは **MLflow の run ID とファイル名**です。モデル、評価結果、画像などを Google Drive に保存し、チームのメンバーが自分の端末で取得できます。各自の端末から MLflow に接続できることと、各自の Google アカウントに Drive の権限があることが前提です。保存には編集権限、取得には閲覧・ダウンロード権限が必要です。
 
 ## 学習環境へのインストール
 
@@ -11,36 +11,38 @@ python -m pip install 'git+https://github.com/mdy3156/homelab.git@main'
 export MLFLOW_TRACKING_URI=http://192.168.0.8:5000
 ```
 
-チームで同じ版を使うには、`@main` を Git のコミット ID に置き換えます。保存する端末では共有フォルダの ID を `WEIGHTS_DRIVE_FOLDER_ID` に設定します。取得するときは run に記録した Drive のファイル ID を使います。
+チームで同じ版を使うには、`@main` を Git のコミット ID に置き換えます。保存する端末では共有フォルダの ID を `ARTIFACT_DRIVE_FOLDER_ID` に設定します。取得するときは run に記録した Drive のファイル ID を使います。
+
+旧版から更新する人は、共有フォルダの ID を新しい環境変数 `ARTIFACT_DRIVE_FOLDER_ID` に設定し、学習コードの import と関数名を以下の例に合わせます。既存の run タグは新しいクライアントで読み取れるので、ファイルの再登録は不要です。
 
 ## Python で使う
 
 ```python
-from homelab_weights import save_weights, fetch_weights
+from homelab_artifacts import save_artifact, fetch_artifact
 
 # 学習した端末で、既存の run に登録する
-reference = save_weights(run_id, "checkpoints/best.safetensors")
+reference = save_artifact(run_id, "results/metrics.json")
 
 # 使う人の端末で、共有された run ID とファイル名を指定する
-path = fetch_weights(run_id, "best.safetensors", into="checkpoints")
+path = fetch_artifact(run_id, "metrics.json", into="downloads")
 ```
 
-`save_weights` の戻り値は Drive の URL とファイル ID などを含む辞書、`fetch_weights` の戻り値は取得したファイルの `pathlib.Path` です。ローカルの保存先は自動で作成します。転送が完了してサイズが一致したファイルだけを指定の名前で保存します。公開には同じファイルシステム内のハードリンクを使います。保存先に同名ファイルがあれば上書きせず終了します。
+`save_artifact` の戻り値は Drive の URL とファイル ID などを含む辞書、`fetch_artifact` の戻り値は取得したファイルの `pathlib.Path` です。ローカルの保存先は自動で作成します。転送が完了してサイズが一致したファイルだけを指定の名前で保存します。公開には同じファイルシステム内のハードリンクを使います。保存先に同名ファイルがあれば上書きせず終了します。
 
 ## CLI で使う
 
 ```bash
-homelab-weights save "$RUN_ID" checkpoints/best.safetensors
-homelab-weights fetch "$RUN_ID" best.safetensors --into downloads
+homelab-artifacts save "$RUN_ID" results/metrics.json
+homelab-artifacts fetch "$RUN_ID" metrics.json --into downloads
 ```
 
-`RUN_ID` は MLflow の実験画面にある run ID です。旧形式のタグも読み取れます。同じ run に同名の古い参照が複数あるときは、取得時に `--file-id`（Python では `file_id=`）で選びます。従来の `python scripts/upload_weights.py` も利用できます。
+`RUN_ID` は MLflow の実験画面にある run ID です。旧形式のタグも読み取れます。同じ run に同名の古い参照が複数あるときは、取得時に `--file-id`（Python では `file_id=`）で選びます。リポジトリからは `python scripts/upload_artifact.py` でも保存できます。
 
 ## 初回の準備
 
 以下は学習端末 `ubuntu-dev` に SSH で接続する例です。手元の PC 自体で学習する人は、その PC で rclone を設定します。
 
-1. 手元のブラウザーで重み用の Drive フォルダを開きます。保存するメンバーには編集権限、取得するメンバーにはダウンロード可能な閲覧権限を付け、URL の `/folders/` に続くフォルダ ID を控えます。
+1. 手元のブラウザーでファイルの保存先にする Drive フォルダを開きます。保存するメンバーには編集権限、取得するメンバーにはダウンロード可能な閲覧権限を付け、URL の `/folders/` に続くフォルダ ID を控えます。
 2. 手元の PC で次を実行し、この SSH 接続を認証が終わるまで開いておきます。普段 SSH に `-i` で鍵を指定している場合は、同じ鍵を使います。
 
    ```bash
@@ -85,19 +87,19 @@ SSH の画面に表示された **`http://127.0.0.1:53682/auth?state=...` の UR
 学習端末で接続先を設定し、共有フォルダを開けることを確認します。空のフォルダでは一覧に何も表示されません。
 
 ```bash
-export WEIGHTS_DRIVE_FOLDER_ID='控えたフォルダID'
+export ARTIFACT_DRIVE_FOLDER_ID='控えたフォルダID'
 export MLFLOW_TRACKING_URI=http://192.168.0.8:5000
-rclone lsf "gdrive,root_folder_id=$WEIGHTS_DRIVE_FOLDER_ID:" --max-depth 1
+rclone lsf "gdrive,root_folder_id=$ARTIFACT_DRIVE_FOLDER_ID:" --max-depth 1
 curl -fsS "$MLFLOW_TRACKING_URI/health"
 ```
 
 ## 小さなファイルで試す
 
-次の例では MLflow に検証用の run を作り、16バイトのファイルを共有フォルダに保存します。run 名には毎回別の名前を使います。
+次の例では MLflow に検証用の run を作り、小さな JSON ファイルを共有フォルダに保存します。run 名には毎回別の名前を使います。
 
 ```bash
 work_dir=$(mktemp -d)
-python -c 'import struct, sys; open(sys.argv[1], "wb").write(struct.pack("<4f", 1, 2, 3, 4))' "$work_dir/weights.bin"
+printf '%s\n' '{"score": 0.95}' > "$work_dir/metrics.json"
 run_id=$(python - <<'PY'
 import mlflow
 from uuid import uuid4
@@ -107,31 +109,32 @@ with mlflow.start_run(run_name=f"smoke-{uuid4().hex[:8]}") as run:
     print(run.info.run_id)
 PY
 )
-homelab-weights save "$run_id" "$work_dir/weights.bin"
-homelab-weights fetch "$run_id" weights.bin --into "$work_dir/received"
-cmp "$work_dir/weights.bin" "$work_dir/received/weights.bin"
+homelab-artifacts save "$run_id" "$work_dir/metrics.json"
+homelab-artifacts fetch "$run_id" metrics.json --into "$work_dir/received"
+cmp "$work_dir/metrics.json" "$work_dir/received/metrics.json"
 ```
 
-MLflow でこの run を開き、**Tags** の `weights.drive.<ファイルID>` にある `url` からファイルを開きます。タグの `path` と Drive の保存場所、`size_bytes` と元のファイルサイズが一致することを確認します。
+MLflow でこの run を開き、**Tags** の `artifacts.drive.<ファイルID>` にある `url` からファイルを開きます。タグの `path` と Drive の保存場所、`size_bytes` と元のファイルサイズが一致することを確認します。
 
-## 学習済みの重みを保存する
+## Drive の保存先とファイル名
 
-Drive の階層には MLflow の **experiment 名 / run 名 / ファイル名** を使います。たとえば experiment を `NameThatLLM`、run を `run0001` として学習した場合、保存先は次のようになります。
+Drive の階層には MLflow の **experiment 名 / run 名 / ファイル名** を使います。たとえば experiment を `NameThatLLM`、run を `run0001` として記録した場合、保存先は次のようになります。
 
 ```text
 NameThatLLM/
 └── run0001/
-    ├── epoch-003.safetensors
+    ├── metrics.json
+    ├── confusion-matrix.png
     └── best.safetensors
 ```
 
-学習端末で書き込みが完了したチェックポイントを指定します。experiment 名と run 名は run ID から自動で取得します。同じ experiment 内では、実験ごとに異なる run 名を付けてください。
+保存するファイルの書き込みが完了してからコマンドを実行します。experiment 名と run 名は run ID から自動で取得します。同じ experiment 内では、実験ごとに異なる run 名を付けてください。
 
 ```bash
-homelab-weights save '既存のrun ID' checkpoints/best.safetensors
+homelab-artifacts save '既存のrun ID' results/metrics.json
 ```
 
-同じ場所に同名のファイルがあれば、内容が同じでもコマンドはエラーで終了します。複数のチェックポイントを残すときは、ファイル名に epoch や step を含めます。この上書き禁止はアップロードコマンドのルールです。Drive の編集権限は従来どおりです。
+同じ場所に同名のファイルがあれば、内容が同じでもコマンドはエラーで終了します。途中経過を複数残すときは、ファイル名に版やステップ番号を含めます。この上書き禁止はアップロードコマンドのルールです。Drive の編集権限は従来どおりです。
 
 アップロード後は Drive のファイル ID とサイズを確認し、MLflow に URL、ファイル ID、相対パス、名前、バイト数を記録します。タグの保存だけが失敗したときは、同じコマンドに `--register-id 表示されたファイルID` を付けると参照だけを登録できます。旧形式で登録したファイルは、既存の run の URL から引き続き開けます。
 

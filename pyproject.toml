@@ -3,14 +3,14 @@ requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "homelab-weights"
+name = "homelab-artifacts"
 version = "0.1.0"
-description = "Team checkpoint storage with Google Drive and MLflow"
+description = "Team artifact storage with Google Drive and MLflow"
 requires-python = ">=3.10"
 dependencies = ["mlflow-skinny==3.16.1"]
 
 [project.scripts]
-homelab-weights = "homelab_weights.cli:main"
+homelab-artifacts = "homelab_artifacts.cli:main"
 
 [tool.setuptools]
-packages = ["homelab_weights"]
+packages = ["homelab_artifacts"]
