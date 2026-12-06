@@ -1,6 +1,6 @@
 # Google Drive に重みを保存する
 
-重みを送る端末で Google Drive に認証します。ここでは自宅 VM の `ubuntu-infra` を使います。ブラウザーを開くのは手元の PC、コマンドを実行するのは SSH 接続先の VM です。MLflow に保存するのはファイルの参照です。
+学習端末の `ubuntu-dev`（192.168.0.13）から Google Drive に重みを送り、`ubuntu-infra`（192.168.0.8）の MLflow に参照を記録します。rclone の設定とアップロードは学習端末で行います。Google にログインするときは手元の PC でブラウザーを開きます。
 
 ## 初回の準備
 
@@ -8,10 +8,10 @@
 2. 手元の PC で次を実行し、この SSH 接続を認証が終わるまで開いておきます。普段 SSH に `-i` で鍵を指定している場合は、同じ鍵を使います。
 
    ```bash
-   ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:53682:127.0.0.1:53682 mdy@192.168.0.8
+   ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:53682:127.0.0.1:53682 mdy@192.168.0.13
    ```
 
-3. VM で `rclone version` を確認します。以下は rclone 1.70.3 と Linux amd64 を前提にしています。初回は次のコマンドで、検証に使った版を自分のホームディレクトリに用意できます。
+3. 学習端末で `rclone version` を確認します。以下は rclone 1.70.3 と Linux amd64 を前提にしています。初回は次のコマンドで、検証に使った版を自分のホームディレクトリに用意できます。
 
    ```bash
    (
@@ -31,7 +31,7 @@
 
 ## Google アカウントで認証する
 
-VM で `rclone config` を実行し、次の順に入力します。設定は SSH でログインしたユーザーに保存されるので、sudo は使いません。
+学習端末で `rclone config` を実行し、次の順に入力します。設定は SSH でログインしたユーザーに保存されるので、sudo は使いません。
 
 | 質問 | 入力 |
 | --- | --- |
@@ -42,11 +42,11 @@ VM で `rclone config` を実行し、次の順に入力します。設定は SS
 | service_account_file / advanced config | ファイルは空欄、詳細設定は `n` |
 | ブラウザーで自動認証するか | `y` |
 
-VM の端末に表示された **`http://127.0.0.1:53682/auth?state=...` の URL 全体**を、手元の PC のブラウザーで開きます。共有フォルダを編集できるアカウントを選び、Google の許可画面でアクセス範囲を確認します。`drive` スコープは、そのアカウントがアクセスできる他のファイルにも適用されます。
+SSH の画面に表示された **`http://127.0.0.1:53682/auth?state=...` の URL 全体**を、手元の PC のブラウザーで開きます。共有フォルダを編集できるアカウントを選び、Google の許可画面でアクセス範囲を確認します。`drive` スコープは、そのアカウントがアクセスできる他のファイルにも適用されます。
 
-ブラウザーに成功と表示されたら VM の端末に戻ります。マイドライブの共有フォルダなら Shared Drive の質問には `n`、組織の「共有ドライブ」内なら `y` を選んで該当ドライブを指定します。設定を保存して `q` で終了します。認証トークンは VM に置き、チャットや Git には貼り付けません。[SSH トンネルによる認証](https://rclone.org/remote_setup/#configuring-using-ssh-tunnel)・[Drive の権限](https://rclone.org/drive/#scopes)
+ブラウザーに成功と表示されたら SSH の画面に戻ります。マイドライブの共有フォルダなら Shared Drive の質問には `n`、組織の「共有ドライブ」内なら `y` を選んで該当ドライブを指定します。設定を保存して `q` で終了します。認証トークンは学習端末に置き、チャットや Git には貼り付けません。[SSH トンネルによる認証](https://rclone.org/remote_setup/#configuring-using-ssh-tunnel)・[Drive の権限](https://rclone.org/drive/#scopes)
 
-VM で接続先を設定し、共有フォルダを開けることを確認します。空のフォルダでは一覧に何も表示されません。
+学習端末で接続先を設定し、共有フォルダを開けることを確認します。空のフォルダでは一覧に何も表示されません。
 
 ```bash
 export WEIGHTS_DRIVE_FOLDER_ID='控えたフォルダID'
@@ -57,7 +57,7 @@ curl -fsS "$MLFLOW_TRACKING_URI/health"
 
 ## 小さなファイルで試す
 
-以降の操作も VM で行います。リポジトリを更新し、クライアント用の Python 環境を用意します。`python3 -m venv` には Ubuntu の `python3-venv` パッケージを使います。
+学習端末のリポジトリを更新し、クライアント用の Python 環境を用意します。`python3 -m venv` には Ubuntu の `python3-venv` パッケージを使います。
 
 ```bash
 cd /home/mdy/homelab
@@ -94,3 +94,7 @@ python scripts/upload_weights.py '既存のrun ID' checkpoints/best.safetensors
 ```
 
 Drive の保存先は `共有フォルダ/run ID/SHA-256/元のファイル名` です。サイズと SHA-256 が一致すると、スクリプトが run のタグにファイル ID、URL、名前、バイト数、SHA-256 を記録します。同名でも内容が変われば別のファイルとして残ります。転送後にタグの保存だけが失敗したときは、同じ run ID とファイルで再実行できます。
+
+## 実機での確認結果
+
+2026年12月6日、`ubuntu-dev` から上記の共有フォルダに 16 バイトの `weights.bin` を送りました。`ubuntu-infra` の MLflow からタグを読み返し、そのファイル ID で Drive から取得した内容が元の 16 バイトと一致することを確認しました。検証 run は `drive-upload-test` の `ubuntu-dev-drive-smoke-test` です。
