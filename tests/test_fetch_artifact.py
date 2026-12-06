@@ -91,9 +91,8 @@ class FetchArtifactTest(unittest.TestCase):
             self.fetch()
         self.copy.assert_not_called()
 
-    def test_save_uses_configured_folder_and_shared_upload(self):
-        with patch.dict("os.environ", ARTIFACT_DRIVE_FOLDER_ID="team-folder"):
-            with patch("homelab_artifacts.client.upload_artifact") as upload:
-                self.assertIs(save_artifact(self.run_id, self.target), upload.return_value)
-                upload.assert_called_once_with(self.client, self.run_id, self.target, "gdrive",
-                                               "team-folder", register_id=None)
+    def test_save_needs_no_folder_argument(self):
+        with patch("homelab_artifacts.client.upload_artifact") as upload:
+            self.assertIs(save_artifact(self.run_id, self.target), upload.return_value)
+            upload.assert_called_once_with(self.client, self.run_id, self.target, "gdrive",
+                                           register_id=None)

@@ -22,6 +22,7 @@ class UploadArtifactTest(unittest.TestCase):
         self.path.write_bytes(b"first artifact")
         self.enterContext(patch.dict(os.environ, MLFLOW_ALLOW_FILE_STORE="true"))
         self.client = MlflowClient(tracking_uri=(root / "tracking").as_uri())
+        self.client.set_experiment_tag("0", "homelab.drive_folder_id", "folder-id")
         experiment = self.client.create_experiment("NameThatLLM")
         self.run_id = self.client.create_run(experiment, run_name="run0001").info.run_id
         self.drive_root = "gdrive,root_folder_id=folder-id:"
@@ -59,7 +60,7 @@ class UploadArtifactTest(unittest.TestCase):
                            if key.startswith(prefix) and "/" not in key[len(prefix):]])
 
     def upload(self, **kwargs):
-        return upload_artifact(self.client, self.run_id, self.path, "gdrive", "folder-id", **kwargs)
+        return upload_artifact(self.client, self.run_id, self.path, "gdrive", **kwargs)
 
     def tags(self):
         return self.client.get_run(self.run_id).data.tags
@@ -77,6 +78,18 @@ class UploadArtifactTest(unittest.TestCase):
         self.assertEqual(json.loads(self.tags()["artifacts.drive.file-0"]), ref)
         self.path = self.path.rename(self.path.with_name("best.bin"))
         self.assertNotEqual(self.upload()["file_id"], ref["file_id"])
+
+    def test_client_environment_cannot_redirect_upload(self):
+        with patch.dict(os.environ, ARTIFACT_DRIVE_FOLDER_ID="another-folder"):
+            self.upload()
+        self.assertIn(f"{self.directory}/{self.path.name}", self.objects)
+
+    def test_invalid_team_folder_stops_before_drive_access(self):
+        for value in ("", "other:folder"):
+            self.client.set_experiment_tag("0", "homelab.drive_folder_id", value)
+            with self.assertRaisesRegex(ValueError, "homelab.drive_folder_id"):
+                self.upload()
+        self.writes.assert_not_called()
 
     def test_transfer_failure_does_not_register(self):
         def fail_copy(args, **kwargs):

@@ -14,7 +14,6 @@ def main(argv=None):
     save = commands.add_parser("save", help="upload an artifact and register it on a run")
     save.add_argument("run_id")
     save.add_argument("file")
-    save.add_argument("--folder-id", help="defaults to ARTIFACT_DRIVE_FOLDER_ID")
     save.add_argument("--register-id", help="register an existing Drive file ID without uploading")
     fetch = commands.add_parser("fetch", help="download a registered artifact")
     fetch.add_argument("run_id")
@@ -26,7 +25,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "save":
-            ref = save_artifact(args.run_id, args.file, remote=args.remote, folder_id=args.folder_id,
+            ref = save_artifact(args.run_id, args.file, remote=args.remote,
                                register_id=args.register_id)
             print(json.dumps(ref, ensure_ascii=False, indent=2))
         else:

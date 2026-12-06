@@ -1,6 +1,6 @@
 # チームで実験ファイルを保存・取得する
 
-共有に使うのは **MLflow の run ID とファイル名**です。モデル、評価結果、画像などを Google Drive に保存し、チームのメンバーが自分の端末で取得できます。各自の端末から MLflow に接続できることと、各自の Google アカウントに Drive の権限があることが前提です。保存には編集権限、取得には閲覧・ダウンロード権限が必要です。
+共有に使うのは **MLflow の run ID とファイル名**です。モデル、評価結果、画像などを Google Drive の共有フォルダ `mlflow` に保存し、チームのメンバーが自分の端末で取得できます。各自の端末から MLflow に接続できることと、各自の Google アカウントに Drive の権限があることが前提です。保存には編集権限、取得には閲覧・ダウンロード権限が必要です。
 
 ## 学習環境へのインストール
 
@@ -11,9 +11,7 @@ python -m pip install 'git+https://github.com/mdy3156/homelab.git@main'
 export MLFLOW_TRACKING_URI=http://192.168.0.8:5000
 ```
 
-チームで同じ版を使うには、`@main` を Git のコミット ID に置き換えます。保存する端末では共有フォルダの ID を `ARTIFACT_DRIVE_FOLDER_ID` に設定します。取得するときは run に記録した Drive のファイル ID を使います。
-
-旧版から更新する人は、共有フォルダの ID を新しい環境変数 `ARTIFACT_DRIVE_FOLDER_ID` に設定し、学習コードの import と関数名を以下の例に合わせます。既存の run タグは新しいクライアントで読み取れるので、ファイルの再登録は不要です。
+チームで同じ版を使うには、`@main` を Git のコミット ID に置き換えます。バージョン 0.2.0 からは、どの端末も MLflow サーバーに登録した共有フォルダ `mlflow` に保存します。以前のコードで `folder_id=` や `--folder-id` を指定していた人は、その指定を外してください。取得には既存の run ID とファイル名をそのまま使えます。
 
 ## Python で使う
 
@@ -42,7 +40,7 @@ homelab-artifacts fetch "$RUN_ID" metrics.json --into downloads
 
 以下は学習端末 `ubuntu-dev` に SSH で接続する例です。手元の PC 自体で学習する人は、その PC で rclone を設定します。
 
-1. 手元のブラウザーでファイルの保存先にする Drive フォルダを開きます。保存するメンバーには編集権限、取得するメンバーにはダウンロード可能な閲覧権限を付け、URL の `/folders/` に続くフォルダ ID を控えます。
+1. チームの共有フォルダ `mlflow` を開きます。保存するメンバーには編集権限、取得するメンバーにはダウンロード可能な閲覧権限を付けます。
 2. 手元の PC で次を実行し、この SSH 接続を認証が終わるまで開いておきます。普段 SSH に `-i` で鍵を指定している場合は、同じ鍵を使います。
 
    ```bash
@@ -84,12 +82,10 @@ SSH の画面に表示された **`http://127.0.0.1:53682/auth?state=...` の UR
 
 ブラウザーに成功と表示されたら SSH の画面に戻ります。マイドライブの共有フォルダなら Shared Drive の質問には `n`、組織の「共有ドライブ」内なら `y` を選んで該当ドライブを指定します。設定を保存して `q` で終了します。認証トークンは学習端末に置き、チャットや Git には貼り付けません。[SSH トンネルによる認証](https://rclone.org/remote_setup/#configuring-using-ssh-tunnel)・[Drive の権限](https://rclone.org/drive/#scopes)
 
-学習端末で接続先を設定し、共有フォルダを開けることを確認します。空のフォルダでは一覧に何も表示されません。
+学習端末から MLflow に接続できることを確認します。
 
 ```bash
-export ARTIFACT_DRIVE_FOLDER_ID='控えたフォルダID'
 export MLFLOW_TRACKING_URI=http://192.168.0.8:5000
-rclone lsf "gdrive,root_folder_id=$ARTIFACT_DRIVE_FOLDER_ID:" --max-depth 1
 curl -fsS "$MLFLOW_TRACKING_URI/health"
 ```
 
@@ -118,14 +114,15 @@ MLflow でこの run を開き、**Tags** の `artifacts.drive.<ファイルID>`
 
 ## Drive の保存先とファイル名
 
-Drive の階層には MLflow の **experiment 名 / run 名 / ファイル名** を使います。たとえば experiment を `NameThatLLM`、run を `run0001` として記録した場合、保存先は次のようになります。
+共有フォルダ `mlflow` の下に、MLflow の **experiment 名 / run 名 / ファイル名** の順で保存します。たとえば experiment を `NameThatLLM`、run を `run0001` として記録した場合、保存先は次のようになります。
 
 ```text
-NameThatLLM/
-└── run0001/
-    ├── metrics.json
-    ├── confusion-matrix.png
-    └── best.safetensors
+mlflow/
+└── NameThatLLM/
+    └── run0001/
+        ├── metrics.json
+        ├── confusion-matrix.png
+        └── best.safetensors
 ```
 
 保存するファイルの書き込みが完了してからコマンドを実行します。experiment 名と run 名は run ID から自動で取得します。同じ experiment 内では、実験ごとに異なる run 名を付けてください。
@@ -137,6 +134,10 @@ homelab-artifacts save '既存のrun ID' results/metrics.json
 同じ場所に同名のファイルがあれば、内容が同じでもコマンドはエラーで終了します。途中経過を複数残すときは、ファイル名に版やステップ番号を含めます。この上書き禁止はアップロードコマンドのルールです。Drive の編集権限は従来どおりです。
 
 アップロード後は Drive のファイル ID とサイズを確認し、MLflow に URL、ファイル ID、相対パス、名前、バイト数を記録します。タグの保存だけが失敗したときは、同じコマンドに `--register-id 表示されたファイルID` を付けると参照だけを登録できます。旧形式で登録したファイルは、既存の run の URL から引き続き開けます。
+
+## サーバー側の保存先設定
+
+チーム共通のフォルダ ID は MLflow の `Default` experiment（ID `0`）のタグ `homelab.drive_folder_id` に登録してあります。サーバーを新規に構築するときは、このタグに共有フォルダの URL の `/folders/` に続く ID を設定します。
 
 ## 実機での確認結果
 

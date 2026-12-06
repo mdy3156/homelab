@@ -72,17 +72,18 @@ def publish_artifact(path, root, relative_path, size):
     return staged[0]["ID"]
 
 
-def upload_artifact(client, run_id, path, remote, folder_id, *, register_id=None):
+def upload_artifact(client, run_id, path, remote, *, register_id=None):
     if not re.fullmatch(r"[0-9a-f]{32}", run_id):
         raise ValueError("Expected a 32-character MLflow run ID.")
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", folder_id):
-        raise ValueError("Expected the Drive folder ID from the folder URL.")
     if not path.is_file():
         raise ValueError(f"Expected an artifact file: {path}")
 
     run = client.get_run(run_id)
     if run.info.lifecycle_stage != "active":
         raise ValueError("The MLflow run has been deleted.")
+    folder_id = client.get_experiment("0").tags.get("homelab.drive_folder_id", "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", folder_id):
+        raise ValueError("Set homelab.drive_folder_id on the MLflow Default experiment.")
     check_remote(remote)
 
     project = client.get_experiment(run.info.experiment_id).name
@@ -127,12 +128,9 @@ def upload_artifact(client, run_id, path, remote, folder_id, *, register_id=None
     return reference
 
 
-def save_artifact(run_id, path, *, remote="gdrive", folder_id=None, tracking_uri=None, register_id=None):
+def save_artifact(run_id, path, *, remote="gdrive", tracking_uri=None, register_id=None):
     """Upload an artifact and return the reference stored in the MLflow run tag."""
-    folder_id = folder_id or os.getenv("ARTIFACT_DRIVE_FOLDER_ID")
-    if not folder_id:
-        raise ValueError("Set ARTIFACT_DRIVE_FOLDER_ID or pass folder_id.")
-    return upload_artifact(tracking_client(tracking_uri), run_id, Path(path), remote, folder_id,
+    return upload_artifact(tracking_client(tracking_uri), run_id, Path(path), remote,
                           register_id=register_id)
 
 
