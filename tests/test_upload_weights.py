@@ -27,8 +27,8 @@ class UploadWeightsTest(unittest.TestCase):
         self.drive_root = "gdrive,root_folder_id=folder-id:"
         self.directory = self.drive_root + "NameThatLLM/run0001"
         self.objects = {}
-        self.writes = self.enterContext(patch("scripts.upload_weights.subprocess.run", side_effect=self.rclone))
-        self.enterContext(patch("scripts.upload_weights.subprocess.check_output", side_effect=self.output))
+        self.writes = self.enterContext(patch("homelab_weights.client.subprocess.run", side_effect=self.rclone))
+        self.enterContext(patch("homelab_weights.client.subprocess.check_output", side_effect=self.output))
 
     def rclone(self, args, check=False, **kwargs):
         op = args[1]

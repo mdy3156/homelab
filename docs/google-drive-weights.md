@@ -1,10 +1,46 @@
-# Google Drive に重みを保存する
+# チームで重みを保存・取得する
 
-学習端末の `ubuntu-dev`（192.168.0.13）から Google Drive に重みを送り、`ubuntu-infra`（192.168.0.8）の MLflow に参照を記録します。rclone の設定とアップロードは学習端末で行います。Google にログインするときは手元の PC でブラウザーを開きます。
+共有に使うのは **MLflow の run ID とファイル名**です。保存する人は重みを Google Drive に送り、使う人は自分の端末で同じファイルを取得します。各自の端末から MLflow に接続できることと、各自の Google アカウントに Drive の権限があることが前提です。保存には編集権限、取得には閲覧・ダウンロード権限が必要です。
+
+## 学習環境へのインストール
+
+Python 3.10 以降の学習環境で次を実行します。MLflow クライアントも一緒に入ります。rclone は各端末で別途設定します。
+
+```bash
+python -m pip install 'git+https://github.com/mdy3156/homelab.git@main'
+export MLFLOW_TRACKING_URI=http://192.168.0.8:5000
+```
+
+チームで同じ版を使うには、`@main` を Git のコミット ID に置き換えます。保存する端末では共有フォルダの ID を `WEIGHTS_DRIVE_FOLDER_ID` に設定します。取得するときは run に記録した Drive のファイル ID を使います。
+
+## Python で使う
+
+```python
+from homelab_weights import save_weights, fetch_weights
+
+# 学習した端末で、既存の run に登録する
+reference = save_weights(run_id, "checkpoints/best.safetensors")
+
+# 使う人の端末で、共有された run ID とファイル名を指定する
+path = fetch_weights(run_id, "best.safetensors", into="checkpoints")
+```
+
+`save_weights` の戻り値は Drive の URL とファイル ID などを含む辞書、`fetch_weights` の戻り値は取得したファイルの `pathlib.Path` です。ローカルの保存先は自動で作成します。転送が完了してサイズが一致したファイルだけを指定の名前で保存します。公開には同じファイルシステム内のハードリンクを使います。保存先に同名ファイルがあれば上書きせず終了します。
+
+## CLI で使う
+
+```bash
+homelab-weights save "$RUN_ID" checkpoints/best.safetensors
+homelab-weights fetch "$RUN_ID" best.safetensors --into downloads
+```
+
+`RUN_ID` は MLflow の実験画面にある run ID です。旧形式のタグも読み取れます。同じ run に同名の古い参照が複数あるときは、取得時に `--file-id`（Python では `file_id=`）で選びます。従来の `python scripts/upload_weights.py` も利用できます。
 
 ## 初回の準備
 
-1. 手元のブラウザーで重み用の Drive フォルダを開きます。アップロードに使う Google アカウントに編集権限を付け、URL の `/folders/` に続くフォルダ ID を控えます。
+以下は学習端末 `ubuntu-dev` に SSH で接続する例です。手元の PC 自体で学習する人は、その PC で rclone を設定します。
+
+1. 手元のブラウザーで重み用の Drive フォルダを開きます。保存するメンバーには編集権限、取得するメンバーにはダウンロード可能な閲覧権限を付け、URL の `/folders/` に続くフォルダ ID を控えます。
 2. 手元の PC で次を実行し、この SSH 接続を認証が終わるまで開いておきます。普段 SSH に `-i` で鍵を指定している場合は、同じ鍵を使います。
 
    ```bash
@@ -38,11 +74,11 @@
 | 新しい接続先 | `n` を選び、名前に `gdrive` を入力 |
 | Storage | `drive`（Google Drive） |
 | client_id / client_secret | 自分の OAuth クライアントを使わなければ、どちらも Enter |
-| scope | `drive`。既存の共有フォルダを読み書きするために使う |
+| scope | 保存する人は `drive`、取得だけの人は `drive.readonly` |
 | service_account_file / advanced config | ファイルは空欄、詳細設定は `n` |
 | ブラウザーで自動認証するか | `y` |
 
-SSH の画面に表示された **`http://127.0.0.1:53682/auth?state=...` の URL 全体**を、手元の PC のブラウザーで開きます。共有フォルダを編集できるアカウントを選び、Google の許可画面でアクセス範囲を確認します。`drive` スコープは、そのアカウントがアクセスできる他のファイルにも適用されます。
+SSH の画面に表示された **`http://127.0.0.1:53682/auth?state=...` の URL 全体**を、手元の PC のブラウザーで開きます。共有フォルダの権限を持つ自分のアカウントを選び、Google の許可画面でアクセス範囲を確認します。`drive` スコープは、そのアカウントがアクセスできる他のファイルにも適用されます。
 
 ブラウザーに成功と表示されたら SSH の画面に戻ります。マイドライブの共有フォルダなら Shared Drive の質問には `n`、組織の「共有ドライブ」内なら `y` を選んで該当ドライブを指定します。設定を保存して `q` で終了します。認証トークンは学習端末に置き、チャットや Git には貼り付けません。[SSH トンネルによる認証](https://rclone.org/remote_setup/#configuring-using-ssh-tunnel)・[Drive の権限](https://rclone.org/drive/#scopes)
 
@@ -56,16 +92,6 @@ curl -fsS "$MLFLOW_TRACKING_URI/health"
 ```
 
 ## 小さなファイルで試す
-
-学習端末のリポジトリを更新し、クライアント用の Python 環境を用意します。`python3 -m venv` には Ubuntu の `python3-venv` パッケージを使います。
-
-```bash
-cd /home/mdy/homelab
-git pull --ff-only origin main
-python3 -m venv "$HOME/.local/share/homelab-weights-venv"
-source "$HOME/.local/share/homelab-weights-venv/bin/activate"
-python -m pip install 'mlflow-skinny==3.16.1'
-```
 
 次の例では MLflow に検証用の run を作り、16バイトのファイルを共有フォルダに保存します。run 名には毎回別の名前を使います。
 
@@ -81,7 +107,9 @@ with mlflow.start_run(run_name=f"smoke-{uuid4().hex[:8]}") as run:
     print(run.info.run_id)
 PY
 )
-python scripts/upload_weights.py "$run_id" "$work_dir/weights.bin"
+homelab-weights save "$run_id" "$work_dir/weights.bin"
+homelab-weights fetch "$run_id" weights.bin --into "$work_dir/received"
+cmp "$work_dir/weights.bin" "$work_dir/received/weights.bin"
 ```
 
 MLflow でこの run を開き、**Tags** の `weights.drive.<ファイルID>` にある `url` からファイルを開きます。タグの `path` と Drive の保存場所、`size_bytes` と元のファイルサイズが一致することを確認します。
@@ -100,7 +128,7 @@ NameThatLLM/
 学習端末で書き込みが完了したチェックポイントを指定します。experiment 名と run 名は run ID から自動で取得します。同じ experiment 内では、実験ごとに異なる run 名を付けてください。
 
 ```bash
-python scripts/upload_weights.py '既存のrun ID' checkpoints/best.safetensors
+homelab-weights save '既存のrun ID' checkpoints/best.safetensors
 ```
 
 同じ場所に同名のファイルがあれば、内容が同じでもコマンドはエラーで終了します。複数のチェックポイントを残すときは、ファイル名に epoch や step を含めます。この上書き禁止はアップロードコマンドのルールです。Drive の編集権限は従来どおりです。
@@ -112,3 +140,5 @@ python scripts/upload_weights.py '既存のrun ID' checkpoints/best.safetensors
 旧形式の検証では2026年12月6日、`ubuntu-dev` から上記の共有フォルダに 16 バイトの `weights.bin` を送りました。`ubuntu-infra` の MLflow からタグを読み返し、そのファイル ID で Drive から取得した内容が元の 16 バイトと一致することを確認しました。検証 run は `drive-upload-test` の `ubuntu-dev-drive-smoke-test` です。
 
 階層を変更した後は `drive-upload-test/write-once-5c9a4957/best.bin` で上書き禁止を検証しました。内容を変えて同じ名前で再送するとコマンドはエラーで終了し、最初に記録したファイル ID から元の内容を取得できました。
+
+チーム用クライアントでは、インストールした Python パッケージから `team.bin` を保存し、別プロセスの CLI で取得しました。`cmp` で内容の一致を確認しました。検証 run は `drive-upload-test` の `team-client-8ddf63ef` です。
